@@ -1,100 +1,54 @@
-# CLAUDE.md
+# @defindex/sdk
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Public npm package: a thin TypeScript client for the DeFindex API (`defindex-api`, api.defindex.io). It holds no
+keys, contract addresses or business logic. Methods that build a transaction return unsigned XDR; the caller signs
+it and submits it with `sendTransaction()`.
 
-## Entry summary
+## Commands
 
-`@defindex/sdk` v0.3.0 (`package.json:2-3`) is the official TypeScript client for the DeFindex vault API on Stellar/Soroban. Published to npm, MIT, server-side focused.
-**Exposes:** the `DefindexSDK` class (default and named export), `HttpClient`, and every request/response type (`src/index.ts:2-12`). One method per API route: factory create-vault (3 variants), vault info/balance/APY/report, deposit/withdraw/withdraw-shares, rebalance, emergency rescue, pause/unpause strategy, get/set role, lock/release/distribute fees, WASM upgrade, `sendTransaction`. Full route table: `docs/modules/sdk-client.md`.
-**Consumes:** the DeFindex API at `https://api.defindex.io` (default base URL, `src/defindex-sdk.ts:82`), authenticated with an API key sent as a Bearer token (`src/clients/http-client.ts:21`). Networks are `testnet` / `mainnet` (`src/types/network.types.ts:2`).
-**No contract addresses are hardcoded** - the API resolves factory, vault and strategy contracts. Nothing in `src/` holds one.
-**Signing is out of scope:** transaction methods return unsigned XDR; the caller signs (e.g. with `@stellar/stellar-sdk`, not a dependency of this package) and submits via `sendTransaction()`.
+- `pnpm install` also builds `dist/`. The tracked lockfile is `package-lock.json`; `pnpm-lock.yaml` is gitignored.
+- `pnpm exec tsc --noEmit`, `pnpm lint` (two `any` warnings on `healthCheck` are expected)
+- `pnpm test`: unit tests, offline. One file: `pnpm test tests/http-client.test.ts`
+- `pnpm test:integration`, `pnpm test:all` and `pnpm example` call the live API with the key in `.env`. The
+  integration tests pass without a key, and most catch their own failures, so a green run proves little.
 
-## Project Overview
+There is no CI. The unit tests mock axios and `HttpClient`, so no test checks a URL, a body or the error
+interceptor: compare those with the controller in `defindex-api` by hand.
 
-A thin API client. There is no local business logic, no Stellar RPC access, and no key handling: `DefindexSDK` resolves a network, delegates to `HttpClient`, and returns the API payload. Only runtime dependency is `axios` (`package.json:67`).
+## Release
 
-## Development Commands
+By hand, from `main`: bump `version`, add a `CHANGELOG.md` entry, `npm publish` (it runs the tests, lint and build
+first), then a `vX.Y.Z` tag and GitHub release. A prerelease goes out with `--tag alpha`.
+Merging to `main` publishes nothing.
 
-All from `package.json:15-29`.
+## Who breaks
 
-- `pnpm run build` / `pnpm run build:watch` - compile TypeScript to `dist/`
-- `pnpm test` or `pnpm run test:unit` - unit tests (mocked)
-- `pnpm run test:integration` - integration tests against the real API (needs credentials)
-- `pnpm run test:all` - unit then integration
-- `pnpm run test:watch`, `pnpm run test:coverage`
-- `pnpm run lint`, `pnpm run lint:fix`
-- `pnpm run prepare` (build before publish), `pnpm run prepublishOnly` (test + lint)
-- `pnpm run example` - run `examples/basic-example.ts` with dotenv loaded
+- **`defindex-api` depends on this package.** Its DTOs implement our request types and its services return our
+  response types, so a renamed or retyped field breaks its build when it upgrades. For a contract change, publish
+  an alpha, move the API to it, and publish the stable version once that API is in production.
+- `soroswap/v2-frontend` and the DeFindex `landing` use it on their servers. Each pins its own version.
+- Renaming or removing any export is a breaking change: everything in `src/types/` and `HttpClient` is public.
+- `defindex-sdk-skill.md`, `README.md` and `EXAMPLES.md` repeat signatures and are not compiled. The docs site has
+  its own copy in `advanced-documentation/sdks/02-defindex-sdk.mdx`. Update them with the API surface.
 
-## Architecture
+## Misleading code
 
-Three modules. **Read the module doc before editing its source** - see `docs/modules/README.md`.
+- **The types promise more than the API sends.** `getVaultBalance` returns `dfTokens` and `underlyingBalance` as
+  integer strings, though they are typed `number`. `sendTransaction` always answers `result.type: 'unknown'`; the
+  `vault_deposit`, `vault_withdraw` and `vault_create` variants never arrive. `soroswapRouter` is ignored.
+- **A failed call rejects with the API's response body, not an `Error`.** Consumers branch on that body, so
+  wrapping it is a breaking change.
+- Each method maps to one API route, but the API has many routes with no method (history, migration, strategies,
+  Stable APY). A missing method is not a bug.
 
-| Module | Source | Doc |
-|---|---|---|
-| SDK client | `src/defindex-sdk.ts`, `src/index.ts` | `docs/modules/sdk-client.md` |
-| HTTP client | `src/clients/http-client.ts` | `docs/modules/http-client.md` |
-| Types | `src/types/` | `docs/modules/types.md` |
+## Adding a method
 
-Supporting: `tests/` (unit, mocked), `tests/integration/` (live API), `examples/basic-example.ts`, `EXAMPLES.md`, `LLMS-MIGRATION.md` (0.2.1 breaking-change guide), `defindex-sdk-skill.md` (consumer-facing integration skill).
-
-## Cross-repo dependencies
-
-| Direction | Target | What | Evidence |
-|---|---|---|---|
-| this repo -> DeFindex API service | `https://api.defindex.io` | Every SDK method is an HTTP call to this service. Default base URL, overridable via config. | `src/defindex-sdk.ts:82`, `.env.example:17`, `tests/integration/README.md:32-33` |
-| other repos -> this repo | npm `@defindex/sdk` v0.3.0 | Published package. Consumers `import DefindexSDK, { SupportedNetworks } from '@defindex/sdk'`. | `package.json:2-3`, `defindex-sdk-skill.md:26,32` |
-| this repo -> Soroswap | `soroswapRouter?: string` on `CreateVaultParams` | Optional Soroswap router address forwarded to the create-vault endpoint; the vault uses it for rebalance swaps (`SwapExactIn` / `SwapExactOut`). | `src/types/vault.types.ts:159`, `src/types/vault.types.ts:108-115` |
-| this repo -> Stellar/Soroban contracts | factory, vault, strategy contracts | Never hardcoded. Factory address is fetched at runtime; vault addresses are caller-supplied. Testnet fixture addresses appear only in the example and integration tests. | `src/defindex-sdk.ts:155`, `examples/basic-example.ts:41-43`, `tests/integration/defindex-sdk.integration.test.ts:144` |
-| this repo -> GitHub | `defindex-io/defindex-sdk` | Repository / issues home. | `package.json:43-49` |
-
-No `@soroswap/*` or `@defindex/*` npm dependency (`package.json:66-68` lists `axios` only), no database, no message broker. `@stellar/stellar-sdk` is a documented companion for signing but is not declared as a dependency or peer dependency.
-
-## Environment Configuration
-
-Nothing in `src/` reads `process.env`. Env vars are for consumers, the example, and integration tests:
-
-- `DEFINDEX_API_KEY` - API key, sent as `Authorization: Bearer <key>` (`.env.example:10`, `src/clients/http-client.ts:21`)
-- `DEFINDEX_API_URL` - optional base URL override (`.env.example:17`, `examples/basic-example.ts:32`)
-
-`DefindexSDKConfig` (`src/defindex-sdk.ts:34-42`): `apiKey?`, `baseUrl?` (default `https://api.defindex.io`), `timeout?` (default `30000`), `defaultNetwork?`.
-
-**Known inconsistency:** `tests/integration/setup.ts:14` lists `DEFINDEX_BASE_URL` in `requiredEnvVars`, a name used nowhere else; the computed `missingVars` on the next line is never read. Only `DEFINDEX_API_KEY` actually gates the integration tests (`tests/integration/setup.ts:18-20`).
-
-## Key Implementation Notes
-
-- **Unsigned XDR everywhere.** Transaction-building methods return an XDR for external signing. `xdr` is `null` for smart-wallet callers (C-addresses) - use `operationXDR` instead (`src/types/base.types.ts:2-7`, `CHANGELOG.md:57-61`).
-- **LaunchTube was removed in 0.2.1** (`CHANGELOG.md:67-74`). `sendTransaction` takes only `(xdr, network?)` (`src/defindex-sdk.ts:714`). Do not reintroduce it.
-- **Network resolution.** Every method calls `getNetwork()` (`src/defindex-sdk.ts:94`), which throws locally if neither a per-call network nor `defaultNetwork` is set.
-- **Errors are not `Error` objects.** The response interceptor rejects with the raw API body (`src/clients/http-client.ts:43`), so `err.message` is often `undefined`.
-- **Build config:** ES2020, CommonJS, `strict: true`, declarations and source maps, output `dist/`, tests excluded (`tsconfig.json`). Published files are `dist/`, `README.md`, `LICENSE` (`package.json:7-11`).
-
-## Vault Management Roles
-
-Four roles, `VaultRoles` enum (`src/types/vault.types.ts:275-280`), whose kebab-case values are used as URL path segments:
-
-- **Manager** (`manager`) - configure the vault, assign roles, pause/unpause strategies, manage fees, upgrade the WASM
-- **Emergency Manager** (`emergency-manager`) - emergency rescue of assets from a strategy
-- **Rebalance Manager** (`rebalance-manager`) - rebalance (invest, unwind, swap)
-- **Fee Receiver** (`fee-receiver`) - receives distributed fees
-
-Roles are set at creation via `VaultRolesConfig`, which uses camelCase keys instead (`src/types/vault.types.ts:120-129`). Regular users deposit, withdraw and read vault data with no role.
-
-## Development Patterns
-
-Adding an API method: define its types in the right `src/types/*.types.ts`, export them from `src/types/index.ts`, add the method to `DefindexSDK` under the matching comment banner, call `this.getNetwork(network)` first, then `this.httpClient.get/post`. Add a unit test with a mocked `HttpClient`. Keep `unknown` over `any` outside `src/clients/http-client.ts`.
+Call `this.getNetwork(network)` first, export new types from `src/types/index.ts`, and keep `any` out of `src/`
+(`http-client.ts` is the one exception).
 
 ## Module docs
 
-`docs/modules/README.md` routes each source path to one doc. Before changing a module, read only its doc, never the whole folder.
-
-A module doc holds only what the code can't tell you: quirks, invariants, footguns, and contracts with other modules. No file maps, endpoint lists, changelogs or dates; git has the history.
-
-- Update the doc only when your change adds, changes or invalidates one of those. Rewrite the affected lines and delete what is no longer true; don't append.
-- Budget: 150 lines and 8 KB per doc. Over budget means prune before adding.
-- Never write business or private information: partner or customer names tied to commercial terms, prices, negotiated fees, deal status, people and roles, internal discussions, or who decided what and when. State the technical rule without the story ("the fee is set per partner, `fee_bps`").
-- Verify every claim against the source; anchor by symbol name, not line number.
-- A new module gets its doc and a README row in the same change.
-
-> Note: `docs/modules/` is tracked. `.gitignore:45` ignores only `docs/superpowers/`; do not re-add a blanket `docs/` rule, it would make these docs invisible to every other clone.
+`docs/modules/README.md` routes each source path to one doc. Read only the doc of the module you change.
+They hold what the code can't tell you: quirks, invariants, contracts with other modules. When your
+change alters one of those, rewrite that line in the same change. No file maps, changelogs or dates,
+150 lines max per doc, and never business or private information (partner terms, prices, people, deals).
